@@ -96,7 +96,7 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
                 help_text="Encontrado no painel da conta Cloudflare.",
             ),
         ),
-        default_models=("@cf/meta/llama-3.1-8b-instruct-fp8", "@cf/meta/llama-3.2-1b-instruct", "@cf/meta/llama-3.2-3b-instruct"),
+        default_models=("@cf/meta/llama-3.1-8b-fast-v2", "@cf/meta/llama-3.2-1b-instruct", "@cf/meta/llama-3.2-3b-instruct"),
     ),
     ProviderSpec(
         id="nvidia",

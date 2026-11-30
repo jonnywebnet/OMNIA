@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -20,6 +21,92 @@ class CloudflareAdapter(ProviderAdapter):
             "Content-Type": "application/json",
         }
 
+    @staticmethod
+    def _error_code(value: Any) -> str:
+        text = str(value or "unknown").strip()
+        normalized = re.sub(r"[^A-Za-z0-9_.-]", "_", text)
+        return normalized or "unknown"
+
+    @classmethod
+    def _cloudflare_error(cls, response: httpx.Response, payload: Any = None) -> ProviderFailure:
+        """Mantém status HTTP, código Cloudflare e mensagem original sem incluir credenciais."""
+        errors = payload.get("errors", []) if isinstance(payload, dict) else []
+        if not isinstance(errors, list):
+            errors = [errors]
+        first_error = errors[0] if errors else {}
+        if isinstance(first_error, dict):
+            api_code = first_error.get("code", "unknown")
+            api_message = first_error.get("message")
+        else:
+            api_code = "unknown"
+            api_message = str(first_error) if first_error else None
+
+        if not api_message and isinstance(payload, dict):
+            error = payload.get("error")
+            if isinstance(error, dict):
+                api_code = error.get("code", api_code)
+                api_message = error.get("message")
+            elif isinstance(error, str):
+                api_message = error
+
+        if not api_message:
+            api_message = response.text.strip() or "A Cloudflare não forneceu uma mensagem de erro."
+
+        safe_code = cls._error_code(api_code)
+        status = response.status_code
+        retryable = status in {408, 425, 429} or status >= 500
+        return ProviderFailure(
+            code=f"cloudflare_{safe_code}",
+            message=f"Cloudflare retornou HTTP {status} (código de erro {api_code}): {api_message}",
+            status_code=status,
+            retryable=retryable,
+            details=str(api_message),
+        )
+
+    @classmethod
+    def _payload_or_raise(cls, response: httpx.Response) -> dict[str, Any]:
+        try:
+            payload: Any = response.json()
+        except ValueError:
+            payload = {}
+
+        if not response.is_success:
+            raise cls._cloudflare_error(response, payload)
+        if not isinstance(payload, dict):
+            raise ProviderFailure(
+                code="cloudflare_invalid_response",
+                message="A Cloudflare retornou um corpo de resposta inválido.",
+                status_code=response.status_code,
+            )
+        if payload.get("success") is False or payload.get("errors"):
+            raise cls._cloudflare_error(response, payload)
+        return payload
+
+    @staticmethod
+    def _response_text(result: Any) -> str:
+        if isinstance(result, dict):
+            direct = result.get("response")
+            if isinstance(direct, str) and direct.strip():
+                return direct
+
+            choices = result.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                message = choices[0].get("message")
+                if isinstance(message, dict):
+                    content = message.get("content")
+                    if isinstance(content, str) and content.strip():
+                        return content
+                    if isinstance(content, list):
+                        return "".join(
+                            str(part.get("text", ""))
+                            for part in content
+                            if isinstance(part, dict) and isinstance(part.get("text"), str)
+                        )
+        raise ProviderFailure(
+            code="cloudflare_invalid_response",
+            message="A Cloudflare respondeu sem result.response ou result.choices[0].message.content.",
+        )
+
     async def list_models(self) -> list[str] | None:
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(20.0, connect=8.0)) as client:
@@ -32,10 +119,10 @@ class CloudflareAdapter(ProviderAdapter):
                         "include_deprecated": "false",
                     },
                 )
-            if not response.is_success:
-                raise self.extract_error(response, self.spec.name)
-            payload = response.json()
-            result = payload.get("result", []) if isinstance(payload, dict) else []
+            payload = self._payload_or_raise(response)
+            result = payload.get("result", [])
+            if not isinstance(result, list):
+                return None
             models: list[str] = []
             for item in result:
                 if not isinstance(item, dict) or not item.get("name"):
@@ -72,13 +159,9 @@ class CloudflareAdapter(ProviderAdapter):
                     headers=self._headers(),
                     json=body,
                 )
-            if not response.is_success:
-                raise self.extract_error(response, self.spec.name)
-            payload = response.json()
-            result = payload.get("result", {}) if isinstance(payload, dict) else {}
-            text = result.get("response") if isinstance(result, dict) else None
-            if not isinstance(text, str) or not text:
-                text = self.get_text(result)
+            payload = self._payload_or_raise(response)
+            result = payload.get("result")
+            text = self._response_text(result)
             return ProviderResult(content=text, model=model)
         except ProviderFailure:
             raise
