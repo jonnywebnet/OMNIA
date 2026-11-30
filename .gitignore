@@ -1,0 +1,23 @@
+# Secrets and local state
+data/
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.tsbuildinfo
+
+# Node
+node_modules/
+frontend/dist/
+
+# OS and editors
+.DS_Store
+.vscode/
+.idea/
